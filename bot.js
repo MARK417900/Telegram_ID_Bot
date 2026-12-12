@@ -44,7 +44,7 @@ const ACCOUNT_TYPES = {
 };
 const ACCOUNT_MAX_QTY = 10;
 const ADD_STOCK_MAX_QTY = 500; // max per country in one add
-const PAYMENT_QR = "https://raw.githubusercontent.com/MARK417900/telegram-invite-bot/main/PaymentQR.jpg";
+const PAYMENT_QR = "https://raw.githubusercontent.com/MARK417900/Telegram_ID_Bot/refs/heads/main/IMG_20261212_165651_724%7E2.jpg";
 const UPI_ID = "sureshxseller@fam";
 
 // ─── DEPOSIT CONFIG ───────────────────────────────────────────────────────────
