@@ -21,8 +21,8 @@ const ADMIN_ID = 8751167278;
 //   CHANNEL_ID   → "@YourChannelUsername" (public) or "-100xxxxxxxxxx" (private)
 //   CHANNEL_LINK → invite link of the "PAPUxSTORE" channel
 // The bot MUST be an admin in that channel, otherwise it cannot check membership.
-const CHANNEL_ID = process.env.CHANNEL_ID || "@PAPUxSTORE";
-const CHANNEL_LINK = process.env.CHANNEL_LINK || "https://t.me/PAPUxSTORE";
+const CHANNEL_ID = process.env.CHANNEL_ID || "-1004386170314";
+const CHANNEL_LINK = process.env.CHANNEL_LINK || "https://t.me/+ha1Q6tGjFQY1Yzdl";
 // Add more entries here later if you want to force-join more chats (e.g. your old group).
 const REQUIRED_CHATS = [
   { id: CHANNEL_ID, link: CHANNEL_LINK, name: "PAPUxSTORE" },
@@ -45,7 +45,7 @@ const ACCOUNT_TYPES = {
 const ACCOUNT_MAX_QTY = 10;
 const ADD_STOCK_MAX_QTY = 500; // max per country in one add
 const PAYMENT_QR = "https://raw.githubusercontent.com/MARK417900/telegram-invite-bot/main/PaymentQR.jpg";
-const UPI_ID = "7891624054@mbk";
+const UPI_ID = "sureshxseller@fam";
 
 // ─── DEPOSIT CONFIG ───────────────────────────────────────────────────────────
 const MIN_DEPOSIT = 10;
@@ -186,6 +186,10 @@ function registerUser(msg, referredBy = null) {
       status: "idle",
       balance: 0,
       hasDeposited: false,
+      banned: false,          // set from admin "🔍 User Info"
+      verified: false,        // contact verification (see sendVerifyPrompt)
+      verifiedAt: 0,
+      phone: "",
       referredBy: referredBy,
       referRewardPaid: false, // true once THIS user's first order made their referrer's count go up
       referCount: 0,          // valid referrals this user has brought
@@ -206,6 +210,77 @@ function tapCopy(value) {
 
 const availableFree = (u) =>
   Math.max(0, Math.floor((u.referCount || 0) / REFERRALS_FOR_FREE) - (u.freeClaimed || 0));
+
+// Full profile of one user for the admin "🔍 User Info" button (plain text)
+function userInfoText(id) {
+  const u = users[id];
+  const orders = Object.values(pendingAccountOrders).filter(o => String(o.chatId) === String(id));
+  const deps = Object.values(pendingDeposits).filter(d => String(d.chatId) === String(id));
+  const done = orders.filter(o => o.status === "approved" || o.status === "completed");
+  const spent = done.reduce((s, o) => s + (o.isFree ? 0 : o.price || 0), 0);
+  const accounts = done.reduce((s, o) => s + (o.quantity || 0), 0);
+  const depOk = deps.filter(d => d.status === "approved");
+  const depTotal = depOk.reduce((s, d) => s + (d.amount || 0), 0);
+  const refBy = u.referredBy ? `${u.referredBy}${users[u.referredBy] ? " (" + users[u.referredBy].name + ")" : ""}` : "—";
+  const last = orders.slice(-5).reverse().map(o =>
+    `• ${o.orderId} — ${typeLabelOf(o)} ${countryLabelOf(o)} x${o.quantity} — ${priceTextOf(o)} — ${o.status}`).join("\n");
+  return `🔍 User Info\n\n` +
+    `Name: ${u.name}\nUsername: ${u.username !== "N/A" ? "@" + u.username : "N/A"}\nID: ${id}\nState: ${u.status}\n` +
+    `🛡 Verified: ${u.verified === false ? "No" : "Yes"}${u.phone ? " (+" + u.phone + ")" : ""}\n` +
+    `🚫 Banned: ${u.banned ? "YES" : "No"}\n\n` +
+    `💰 Wallet: ₹${u.balance || 0}\n` +
+    `📥 Deposits: ${deps.length} (approved ${depOk.length}, ₹${depTotal})\n` +
+    `🛒 Orders: ${orders.length} (done ${done.length})\n` +
+    `📦 Accounts bought: ${accounts}\n💸 Spent: ₹${spent}\n\n` +
+    `🤝 Referred by: ${refBy}\n👥 Valid referrals: ${u.referCount || 0}\n🎁 Free claimed: ${u.freeClaimed || 0}\n\n` +
+    `🧾 Last orders:\n${last || "— none —"}`;
+}
+
+// Buttons under the admin "🔍 User Info" card
+function userInfoKb(id) {
+  const banned = !!users[id].banned;
+  return { reply_markup: { inline_keyboard: [
+    [{ text: "➕ Add Balance", callback_data: `ui_add_${id}` }, { text: "➖ Deduct Balance", callback_data: `ui_ded_${id}` }],
+    [{ text: banned ? "✅ Unban User" : "🚫 Ban User", callback_data: `ui_${banned ? "unban" : "ban"}_${id}` }],
+  ] } };
+}
+const isBanned = (id) => !isAdmin(id) && !!users[id] && users[id].banned === true;
+
+// ─── VERIFICATION (new users must share their own contact once) ──────────────
+// A bot can't read a phone's hardware ID, so "device verification" = the user proves
+// they own a real Telegram account / phone number by sharing their OWN contact.
+const needsVerify = (id) => !isAdmin(id) && !!users[id] && users[id].verified === false;
+
+function sendVerifyPrompt(chatId, note = "") {
+  send(chatId,
+    `${note}🛡 Verification Required\n\n` +
+    `To keep the store safe from fake and duplicate accounts, please verify once.\n\n` +
+    `Tap "📱 Verify Now" below to share your own contact. Your number is only used for verification.`,
+    {
+      reply_markup: {
+        keyboard: [[{ text: "📱 Verify Now", request_contact: true }]],
+        resize_keyboard: true,
+        one_time_keyboard: true,
+      },
+    });
+}
+
+async function handleVerifyContact(msg) {
+  const chatId = msg.chat.id;
+  const u = users[chatId];
+  if (!u || u.verified !== false) return; // already verified: ignore stray contacts
+  if (!msg.contact || msg.contact.user_id !== msg.from.id) {
+    sendVerifyPrompt(chatId, "❌ Please share YOUR OWN contact with the button.\n\n");
+    return;
+  }
+  u.verified = true;
+  u.verifiedAt = Date.now();
+  u.phone = String(msg.contact.phone_number || "").replace(/\D/g, "");
+  await send(chatId, "✅ Verified! Thank you.", { reply_markup: { remove_keyboard: true } });
+  if (!botOnline) { send(chatId, "🔴 Bot is offline for maintenance. Try again later."); return; }
+  if (!(await passesGate(chatId))) return;
+  send(chatId, `Welcome in PAPUxSTORE, ${msg.from.first_name}`, mainMenu());
+}
 
 // ─── MENUS ────────────────────────────────────────────────────────────────────
 function mainMenu() {
@@ -228,7 +303,8 @@ function adminMenu() {
       keyboard: [
         [{ text: "📢 Broadcast" }, { text: "📊 Bot Status" }],
         [{ text: "👤 MSG User" }, { text: botOnline ? "🔴 Bot OFF" : "🟢 Bot ON" }, { text: "👥 All Users" }],
-        [{ text: "📦 Add Stock" }, { text: "💬 Active Orders" }],
+        [{ text: "📦 Add Stock" }, { text: "➖ Remove Stock" }, { text: "💬 Active Orders" }],
+        [{ text: "💾 Fetch Data" }, { text: "📤 Restore Data" }, { text: "🔍 User Info" }],
         [{ text: "🔙 User Menu" }],
       ],
       resize_keyboard: true,
@@ -257,7 +333,7 @@ const adminKb = () => (activeOrders().length ? chatKeyboard() : adminMenu());
 const MENU_TEXTS = new Set([
   "👤 Profile", "💰 Deposit", "Stock", "🛒 Buy Account", "🤝 Refer & Earn", "🆘 Support",
   "📢 Broadcast", "📊 Bot Status", "👤 MSG User", "🔴 Bot OFF", "🟢 Bot ON", "👥 All Users",
-  "📦 Add Stock", "💬 Active Orders", "🔙 User Menu",
+  "📦 Add Stock", "➖ Remove Stock", "💾 Fetch Data", "📤 Restore Data", "🔍 User Info", "💬 Active Orders", "🔙 User Menu",
   "✅ Order Done", "❌ Cancel Order", "🔙 Admin Menu",
   "❌ Cancel", "❌ Cancel Deposit", "❌ Cancel Purchase",
 ]);
@@ -552,13 +628,28 @@ bot.onText(/\/start(.*)/, async (msg, match) => {
     send(chatId, "👑 Welcome Admin!", adminKb());
     return;
   }
+  if (isBanned(chatId)) { send(chatId, "🚫 You are banned."); return; }
   if (!botOnline) { send(chatId, "🔴 Bot is offline for maintenance. Try again later."); return; }
+
+  if (needsVerify(chatId)) { sendVerifyPrompt(chatId); return; }
 
   if (!(await passesGate(chatId))) return;
 
   send(chatId,
     `Welcome in PAPUxSTORE, ${msg.from.first_name}`,
     mainMenu());
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  /admin — opens the admin panel (admins only)
+// ─────────────────────────────────────────────────────────────────────────────
+bot.onText(/^\/admin(@\w+)?\s*$/i, (msg) => {
+  const chatId = msg.chat.id;
+  if (msg.chat.type !== "private") return;
+  registerUser(msg);
+  if (!isAdmin(chatId)) { send(chatId, "⛔ Admins only."); return; }
+  delete adminState[chatId];
+  send(chatId, "👑 Admin menu.", adminKb());
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -569,10 +660,18 @@ bot.on("message", async msg => {
   const text = msg.text;
   const photo = msg.photo;
 
-  if (!text && !photo) return;
+  if (!text && !photo && !msg.document && !msg.contact) return;
   if (text && text.startsWith("/")) return;
 
   registerUser(msg);
+
+  if (isBanned(chatId)) { send(chatId, "🚫 You are banned."); return; }
+
+  // ── VERIFICATION: contact shared by a new user ────────────────────────────
+  if (msg.contact) {
+    if (!isAdmin(chatId)) await handleVerifyContact(msg);
+    return;
+  }
 
   // ══════════════════════ ADMIN ══════════════════════════════════════════════
   if (isAdmin(chatId)) {
@@ -636,6 +735,31 @@ bot.on("message", async msg => {
         return;
       }
 
+      // ── RESTORE DATA: admin sent the backup file → PREVIEW + CONFIRM ─────────
+      if (st.action === "restore") {
+        if (!msg.document) { send(chatId, "📎 Send the backup .json file, or tap Cancel.", cancelKb()); return; }
+        try {
+          const link = await bot.getFileLink(msg.document.file_id);
+          const res = await fetch(link); // needs Node 18+
+          const data = await res.json();
+          if (!data || typeof data.users !== "object" || data.users === null) throw new Error("this is not a valid backup file");
+          adminState[chatId] = { action: "restore_confirm", data };
+          const n = (o) => Object.keys(o || {}).length;
+          send(chatId,
+            `📤 Confirm Restore\n\nBackup from: ${data.exportedAt || "unknown date"}\n` +
+            `Users: ${n(data.users)}\nOrders: ${n(data.pendingAccountOrders)}\nDeposits: ${n(data.pendingDeposits)}\n\n` +
+            `⚠️ This REPLACES all current users, orders, deposits and stock.`,
+            { reply_markup: { inline_keyboard: [[
+              { text: "✅ Restore", callback_data: "restore_confirm" },
+              { text: "❌ Cancel", callback_data: "restore_cancel" },
+            ]] } });
+        } catch (e) {
+          delete adminState[chatId];
+          send(chatId, `❌ Restore failed: ${e.message}`, adminKb());
+        }
+        return;
+      }
+
       if (st.action === "broadcast") {
         let n = 0;
         Object.keys(users).forEach(uid => {
@@ -659,6 +783,61 @@ bot.on("message", async msg => {
           .then(() => send(chatId, "✅ Message sent.", adminKb()))
           .catch(() => send(chatId, "❌ Failed to send.", adminKb()));
         delete adminState[chatId];
+        return;
+      }
+
+      // ── USER INFO: admin typed an ID or @username ────────────────────────────
+      if (st.action === "user_info") {
+        if (!text) { send(chatId, "❌ Send a user ID or @username.", cancelKb()); return; }
+        delete adminState[chatId];
+        const q = text.trim().replace(/^@/, "").toLowerCase();
+        const tid = Object.keys(users).find(id => id === q || (users[id].username || "").toLowerCase() === q);
+        if (!tid) { send(chatId, `❌ User "${text}" not found.`, adminKb()); return; }
+        send(chatId, userInfoText(tid), userInfoKb(tid));
+        return;
+      }
+
+      // ── USER INFO → add / deduct balance: admin typed the amount ─────────────
+      if (st.action === "ui_amount") {
+        const u = users[st.targetId];
+        const amt = Math.round(parseFloat(text) * 100) / 100;
+        if (!u) { delete adminState[chatId]; send(chatId, "❌ User not found.", adminKb()); return; }
+        if (!(amt > 0) || amt > 1000000 || !/^\d+(\.\d{1,2})?$/.test((text || "").trim())) {
+          send(chatId, "❌ Send a valid amount in ₹ (e.g. 50 or 12.5), or tap Cancel.", cancelKb());
+          return;
+        }
+        if (st.sign < 0 && amt > (u.balance || 0)) {
+          send(chatId, `❌ Balance is only ₹${u.balance || 0}. Send ${u.balance || 0} or less, or tap Cancel.`, cancelKb());
+          return;
+        }
+        u.balance = Math.round(((u.balance || 0) + st.sign * amt) * 100) / 100;
+        const tid = st.targetId;
+        delete adminState[chatId];
+        send(tid, st.sign > 0
+          ? `💰 ₹${amt} was added to your wallet by admin.\nBalance: ₹${u.balance}`
+          : `💸 ₹${amt} was deducted from your wallet by admin.\nBalance: ₹${u.balance}`);
+        await send(chatId, `✅ ${st.sign > 0 ? "Added" : "Deducted"} ₹${amt}.`, adminKb());
+        send(chatId, userInfoText(tid), userInfoKb(tid));
+        return;
+      }
+
+      // ── REMOVE STOCK — STEP 3: quantity (number or "all") → PREVIEW + CONFIRM ──
+      if (st.action === "remove_stock_qty") {
+        const have = stockCount(st.type, st.country);
+        const qty = /^all$/i.test((text || "").trim()) ? have : parseInt(text, 10);
+        if (!qty || qty < 1 || !/^(\d+|all)$/i.test((text || "").trim())) {
+          send(chatId, `❌ Send a number from 1 to ${have}, or "all". Or tap Cancel.`, cancelKb());
+          return;
+        }
+        if (qty > have) { send(chatId, `❌ Only ${have} in stock. Send ${have} or less, or "all".`, cancelKb()); return; }
+        adminState[chatId] = { action: "remove_stock_confirm", type: st.type, country: st.country, qty };
+        send(chatId,
+          `➖ Confirm Remove\n\nType: ${ACCOUNT_TYPES[st.type].label}\nCountry: ${countryLabel(st.country)}\n` +
+          `Remove: ${qty}\nStock: ${have} → ${have - qty}\n\nRemove this stock?`,
+          { reply_markup: { inline_keyboard: [[
+            { text: "✅ Confirm", callback_data: "rmstock_confirm" },
+            { text: "❌ Cancel", callback_data: "rmstock_cancel" },
+          ]] } });
         return;
       }
 
@@ -723,6 +902,56 @@ bot.on("message", async msg => {
             ],
           },
         });
+      return;
+    }
+
+    // ── REMOVE STOCK — STEP 1: CHOOSE TYPE ──────────────────────────────────
+    if (text === "➖ Remove Stock") {
+      delete adminState[chatId];
+      if (!totalStock()) { send(chatId, "📦 Stock is already empty.", adminKb()); return; }
+      send(chatId,
+        `➖ Remove Stock\n\nWhich type do you want to remove from?\n\n${stockSummaryText()}`,
+        { reply_markup: { inline_keyboard: [
+          Object.entries(ACCOUNT_TYPES).filter(([k]) => typeTotal(k) > 0).map(([k, t]) => ({ text: `${t.label} (${typeTotal(k)})`, callback_data: `rmstock_type_${k}` })),
+          [{ text: "❌ Cancel", callback_data: "rmstock_cancel" }],
+        ] } });
+      return;
+    }
+
+    // ── RESTORE DATA: ask for the backup file ───────────────────────────────
+    if (text === "📤 Restore Data") {
+      adminState[chatId] = { action: "restore" };
+      send(chatId,
+        "📤 Send the backup .json file you got from 💾 Fetch Data.\n\n⚠️ It replaces ALL current data.",
+        cancelKb());
+      return;
+    }
+
+    // ── FETCH DATA: send a full JSON backup file ────────────────────────────
+    if (text === "💾 Fetch Data") {
+      delete adminState[chatId];
+      const data = {
+        exportedAt: new Date().toISOString(),
+        totals: {
+          users: Object.keys(users).length,
+          orders: Object.keys(pendingAccountOrders).length,
+          deposits: Object.keys(pendingDeposits).length,
+          stock: totalStock(),
+        },
+        users, pendingDeposits, pendingAccountOrders, stock, prices, countryLabels, botOnline,
+      };
+      const t = data.totals;
+      bot.sendDocument(chatId, Buffer.from(JSON.stringify(data, null, 2)),
+        { caption: `💾 Backup — ${t.users} users, ${t.orders} orders, ${t.deposits} deposits, ${t.stock} in stock` },
+        { filename: `backup_${new Date().toISOString().replace(/[:T]/g, "-").slice(0, 16)}.json`, contentType: "application/json" })
+        .catch(e => send(chatId, `❌ Could not send backup: ${e.message}`, adminKb()));
+      return;
+    }
+
+    // ── USER INFO: ask for ID / @username ───────────────────────────────────
+    if (text === "🔍 User Info") {
+      adminState[chatId] = { action: "user_info" };
+      send(chatId, "🔍 Send the user ID or @username:", cancelKb());
       return;
     }
 
@@ -833,7 +1062,11 @@ bot.on("message", async msg => {
   }
 
   // ══════════════════════ USER ═══════════════════════════════════════════════
+  if (!text && !photo) return; // documents are only used by the admin restore flow
   if (!botOnline) { send(chatId, "🔴 Bot is offline for maintenance."); return; }
+
+  // ── VERIFICATION GATE: new users must verify before anything works ────────
+  if (needsVerify(chatId)) { sendVerifyPrompt(chatId); return; }
 
   // ── CHANNEL GATE: nothing works until the user has joined ─────────────────
   if (!isAdmin(chatId) && text) {
@@ -1042,6 +1275,66 @@ bot.on("callback_query", async query => {
     return;
   }
 
+  if (isBanned(chatId)) { send(chatId, "🚫 You are banned."); return; }
+  if (needsVerify(chatId)) { sendVerifyPrompt(chatId); return; }
+
+  // ══════════════════ ADMIN: USER INFO ACTIONS ═══════════════════════════════
+  if (data.startsWith("ui_")) {
+    if (!isAdmin(chatId)) return;
+    const [, act, tid] = data.split("_");
+    const u = users[tid];
+    if (!u) { send(chatId, "❌ User not found.", adminKb()); return; }
+    if (act === "add" || act === "ded") {
+      adminState[chatId] = { action: "ui_amount", targetId: tid, sign: act === "add" ? 1 : -1 };
+      send(chatId,
+        `${act === "add" ? "➕ Add to" : "➖ Deduct from"} ${u.name}'s wallet\nCurrent balance: ₹${u.balance || 0}\n\nSend the amount in ₹:`,
+        cancelKb());
+      return;
+    }
+    if (act === "ban" || act === "unban") {
+      if (isAdmin(+tid)) { send(chatId, "❌ You can't ban an admin.", adminKb()); return; }
+      u.banned = act === "ban";
+      if (u.banned) { delete userState[tid]; }
+      send(tid, u.banned ? "🚫 You have been banned from this store." : "✅ You have been unbanned. Send /start to continue.");
+      bot.editMessageText(userInfoText(tid), { chat_id: chatId, message_id: msgId, ...userInfoKb(tid) }).catch(() => { });
+      return;
+    }
+    return;
+  }
+
+  // ══════════════════ ADMIN: RESTORE DATA CONFIRM ═══════════════════════════
+  if (data === "restore_confirm") {
+    if (!isAdmin(chatId)) return;
+    const st = adminState[chatId];
+    if (!st || st.action !== "restore_confirm") return;
+    const d = st.data;
+    users = d.users;
+    pendingDeposits = d.pendingDeposits || {};
+    pendingAccountOrders = d.pendingAccountOrders || {};
+    stock = d.stock || {};
+    prices = d.prices || {};
+    countryLabels = d.countryLabels || {};
+    for (const t of Object.keys(ACCOUNT_TYPES)) { stock[t] = stock[t] || {}; prices[t] = prices[t] || {}; }
+    for (const u of Object.values(users)) { if (u.verified === undefined) u.verified = true; } // older backups
+    if (typeof d.botOnline === "boolean") botOnline = d.botOnline;
+    userState = {};
+    adminCurrentOrder = null;
+    delete adminState[chatId];
+    bot.deleteMessage(chatId, msgId).catch(() => { });
+    send(chatId,
+      `✅ Restored.\nUsers: ${Object.keys(users).length}\nOrders: ${Object.keys(pendingAccountOrders).length}\n` +
+      `Deposits: ${Object.keys(pendingDeposits).length}\n📦 Stock: ${totalStock()}`,
+      adminKb());
+    return;
+  }
+  if (data === "restore_cancel") {
+    if (!isAdmin(chatId)) return;
+    delete adminState[chatId];
+    bot.deleteMessage(chatId, msgId).catch(() => { });
+    send(chatId, "❌ Restore cancelled.", adminKb());
+    return;
+  }
+
   // ── CHANNEL GATE (everything except the "I've Joined" button) ─────────────
   if (data !== "check_membership" && !isAdmin(chatId)) {
     if (!(await passesGate(chatId))) return;
@@ -1112,6 +1405,65 @@ bot.on("callback_query", async query => {
     delete adminState[chatId];
     bot.deleteMessage(chatId, msgId).catch(() => { });
     send(chatId, "❌ Add stock cancelled.", adminKb());
+    return;
+  }
+
+  // ══════════════════ ADMIN: REMOVE STOCK FLOW ═══════════════════════════════
+  // type → country → quantity (typed) → confirm
+  if (data.startsWith("rmstock_type_")) {
+    if (!isAdmin(chatId)) return;
+    const type = data.replace("rmstock_type_", "");
+    if (!ACCOUNT_TYPES[type]) return;
+    const list = countriesInStock(type);
+    if (!list.length) { send(chatId, "📦 Nothing in stock for that type.", adminKb()); return; }
+    bot.deleteMessage(chatId, msgId).catch(() => { });
+    send(chatId,
+      `➖ Remove ${ACCOUNT_TYPES[type].label} stock\n\nChoose the country:`,
+      { reply_markup: { inline_keyboard: [
+        ...list.map(([k, n]) => [{ text: `${countryLabel(k)} — ${n} @ ₹${priceOf(type, k)}`, callback_data: `rmstock_c_${type}_${k}` }]),
+        [{ text: "❌ Cancel", callback_data: "rmstock_cancel" }],
+      ] } });
+    return;
+  }
+
+  if (data.startsWith("rmstock_c_")) {
+    if (!isAdmin(chatId)) return;
+    const rest = data.replace("rmstock_c_", "");
+    const i = rest.indexOf("_");
+    const type = rest.slice(0, i), country = rest.slice(i + 1);
+    if (!ACCOUNT_TYPES[type] || !stockCount(type, country)) return;
+    adminState[chatId] = { action: "remove_stock_qty", type, country };
+    bot.deleteMessage(chatId, msgId).catch(() => { });
+    send(chatId,
+      `➖ ${ACCOUNT_TYPES[type].label} • ${countryLabel(country)}\nIn stock: ${stockCount(type, country)}\n\n` +
+      `How many do you want to remove? Send a number or "all".`,
+      cancelKb());
+    return;
+  }
+
+  if (data === "rmstock_confirm") {
+    if (!isAdmin(chatId)) return;
+    const st = adminState[chatId];
+    if (!st || st.action !== "remove_stock_confirm") return;
+    const have = stockCount(st.type, st.country);
+    const qty = Math.min(st.qty, have); // stock may have been bought meanwhile
+    stock[st.type][st.country] = have - qty;
+    const label = ACCOUNT_TYPES[st.type].label, ctry = countryLabel(st.country), type = st.type;
+    delete adminState[chatId];
+    bot.deleteMessage(chatId, msgId).catch(() => { });
+    send(chatId,
+      `✅ Removed ${qty} ${label} (${ctry}) from stock.\n\n` +
+      (countriesInStock(type).map(([k, n]) => `${countryLabel(k)}: ${n} @ ₹${priceOf(type, k)}`).join("\n") || "— none left —") +
+      `\n\n📦 ${label} total: ${typeTotal(type)}\n📦 All stock: ${totalStock()}`,
+      adminKb());
+    return;
+  }
+
+  if (data === "rmstock_cancel") {
+    if (!isAdmin(chatId)) return;
+    delete adminState[chatId];
+    bot.deleteMessage(chatId, msgId).catch(() => { });
+    send(chatId, "❌ Remove stock cancelled.", adminKb());
     return;
   }
 
